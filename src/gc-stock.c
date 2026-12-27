@@ -648,20 +648,6 @@ STATIC_INLINE void jl_batch_accum_heap_size_nocollect(jl_thread_gc_num_common_t 
     }
 }
 
-// For a buffer that `maybe_collect` let through: make the next request check the heap, even
-// one that does not reach `alloc_acc_limit` (malloc may give more than `maybe_collect` saw).
-// With a hard heap limit the next allocation of any kind checks.
-STATIC_INLINE void jl_batch_accum_buffer_size(jl_ptls_t ptls, uint64_t sz) JL_NOTSAFEPOINT
-{
-    jl_thread_gc_num_common_t *num = &ptls->gc_tls_common.gc_num;
-    if (jl_batch_accum_heap_size(num, sz) && !jl_atomic_load_relaxed(&jl_gc_disable_counter)) {
-        if (jl_options.hard_heap_limit != 0)
-            jl_gc_collect_at_next_alloc(ptls);
-        else
-            jl_atomic_store_relaxed(&num->alloc_acc_limit, 0);
-    }
-}
-
 STATIC_INLINE void jl_batch_accum_free_size(jl_thread_gc_num_common_t *num, uint64_t sz) JL_NOTSAFEPOINT
 {
     jl_atomic_fetch_add_relaxed(&num->free_acc, sz);
@@ -707,7 +693,15 @@ STATIC_INLINE jl_value_t *jl_gc_big_alloc_inner(jl_ptls_t ptls, size_t sz) JL_CA
         jl_atomic_load_relaxed(&ptls->gc_tls_common.gc_num.allocd) + allocsz);
     jl_atomic_store_relaxed(&ptls->gc_tls_common.gc_num.bigalloc,
         jl_atomic_load_relaxed(&ptls->gc_tls_common.gc_num.bigalloc) + 1);
-    jl_batch_accum_buffer_size(ptls, allocsz);
+    // The caller still has to set the type tag, so defer collection until the
+    // next request for memory, or the next allocation with a hard heap limit.
+    jl_thread_gc_num_common_t *num = &ptls->gc_tls_common.gc_num;
+    if (jl_batch_accum_heap_size(num, allocsz) && !jl_atomic_load_relaxed(&jl_gc_disable_counter)) {
+        if (jl_options.hard_heap_limit != 0)
+            jl_gc_collect_at_next_alloc(ptls);
+        else
+            jl_atomic_store_relaxed(&num->alloc_acc_limit, 0);
+    }
 #ifdef MEMDEBUG
     memset(v, 0xee, allocsz);
 #endif
@@ -4890,7 +4884,12 @@ static void *gc_managed_malloc(size_t sz, int *flags) JL_CANSAFEPOINT
         jl_atomic_load_relaxed(&ptls->gc_tls_common.gc_num.allocd) + allocated_bytes);
     jl_atomic_store_relaxed(&ptls->gc_tls_common.gc_num.malloc,
         jl_atomic_load_relaxed(&ptls->gc_tls_common.gc_num.malloc) + 1);
-    jl_batch_accum_buffer_size(ptls, allocated_bytes);
+    // Collect before allocating the Memory header. Threads that reach the target
+    // together can then join the collection directly instead of faulting on the
+    // header allocation's safepoint. The buffer is still untracked raw storage.
+    if (jl_batch_accum_heap_size(&ptls->gc_tls_common.gc_num, allocated_bytes) &&
+        !jl_atomic_load_relaxed(&jl_gc_disable_counter))
+        jl_gc_collect(JL_GC_AUTO);
 #ifdef _OS_WINDOWS_
     SetLastError(last_error);
 #endif
