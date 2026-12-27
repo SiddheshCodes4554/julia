@@ -608,7 +608,11 @@ static NOINLINE int gc_flush_alloc_acc(jl_thread_gc_num_common_t *num) JL_NOTSAF
     uint64_t heap_size = jl_atomic_fetch_add_relaxed(&gc_heap_stats.heap_size, acc) + acc;
     uint64_t target = jl_atomic_load_relaxed(&gc_heap_stats.heap_target);
     uint64_t limit = GC_ALLOC_ACC_MIN;
-    if (heap_size < target) {
+    // With a hard limit, publish every increase. A thread can stop allocating
+    // with an entire batch invisible to the thread that crosses the limit.
+    if (jl_options.hard_heap_limit != 0)
+        limit = 0;
+    else if (heap_size < target) {
         // Heuristic: all threads together may leave ~1/4 of what was left when they last
         // flushed uncounted. The shares shrink as the heap nears its target, but a thread
         // that stops allocating keeps up to its last share uncounted.
