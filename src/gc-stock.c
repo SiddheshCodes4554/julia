@@ -1243,17 +1243,11 @@ static jl_value_t *gc_small_alloc_slow(jl_ptls_t ptls, jl_gc_pool_t *p, int osiz
     return jl_valueof(v);
 }
 
-static NOINLINE jl_value_t *gc_record_alloc(jl_value_t *val, size_t sz, jl_value_t *type) JL_NOTSAFEPOINT
-{
-    maybe_record_alloc_to_profile(val, sz, (jl_datatype_t*)type);
-    return val;
-}
-
 static NOINLINE jl_value_t *gc_small_alloc_typed_slow(jl_ptls_t ptls, jl_gc_pool_t *p, int osize, jl_value_t *type) JL_CANSAFEPOINT
 {
     jl_value_t *val = gc_small_alloc_slow(ptls, p, osize);
     jl_set_typeof(val, type);
-    return gc_record_alloc(val, osize, type);
+    return maybe_record_alloc_to_profile(val, osize, (jl_datatype_t*)type);
 }
 
 // Allocation from a pool, called into by LLVM-generated code. Size includes the tag.
@@ -1267,9 +1261,7 @@ JL_DLLEXPORT jl_value_t *jl_gc_small_alloc(jl_ptls_t ptls, int offset, int osize
     if (__unlikely(val == NULL))
         return gc_small_alloc_typed_slow(ptls, p, osize, type);
     jl_set_typeof(val, type);
-    if (__unlikely(jl_atomic_load_relaxed(&g_alloc_profile_enabled)))
-        return gc_record_alloc(val, osize, type);
-    return val;
+    return maybe_record_alloc_to_profile(val, osize, (jl_datatype_t*)type);
 }
 
 // Size does NOT include the type tag!!
@@ -1287,7 +1279,7 @@ static NOINLINE jl_value_t *jl_gc_alloc_slow(jl_ptls_t ptls, size_t sz, void *ty
         v = jl_gc_big_alloc_noinline(ptls, allocsz);
     }
     jl_set_typeof(v, ty);
-    return gc_record_alloc(v, sz, (jl_value_t*)ty);
+    return maybe_record_alloc_to_profile(v, sz, (jl_datatype_t*)ty);
 }
 
 // Size does NOT include the type tag!!
@@ -1298,9 +1290,7 @@ inline jl_value_t *jl_gc_alloc_(jl_ptls_t ptls, size_t sz, void *ty)
         jl_value_t *v = gc_small_alloc_fast(ptls, &ptls->gc_tls.heap.norm_pools[pool_id], jl_gc_sizeclasses[pool_id]);
         if (__likely(v != NULL)) {
             jl_set_typeof(v, ty);
-            if (__unlikely(jl_atomic_load_relaxed(&g_alloc_profile_enabled)))
-                return gc_record_alloc(v, sz, (jl_value_t*)ty);
-            return v;
+            return maybe_record_alloc_to_profile(v, sz, (jl_datatype_t*)ty);
         }
     }
     return jl_gc_alloc_slow(ptls, sz, ty);
